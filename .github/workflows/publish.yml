@@ -26,7 +26,7 @@ jobs:
     outputs:
       posts: ${{ steps.find.outputs.posts }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
       - id: find
@@ -83,7 +83,7 @@ jobs:
       matrix:
         post: ${{ fromJSON(needs.plan.outputs.posts) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: 발행
         env:
           META_TOKEN: ${{ secrets.META_TOKEN }}
