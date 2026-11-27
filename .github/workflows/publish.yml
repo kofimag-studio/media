@@ -1,0 +1,99 @@
+name: Instagram 발행 봇
+
+# post.json 의 status 가 "ready" 로 바뀌어 main 에 올라오면 실행.
+# 실제 발행은 'instagram' 환경의 승인자가 "Approve" 를 눌러야만 진행된다.
+on:
+  push:
+    branches: [main]
+    paths: ["posts/*/post.json"]
+  workflow_dispatch:
+    inputs:
+      post:
+        description: "발행할 게시물 폴더 이름 (예: 2026-11-28_minwage)"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: instagram-publish
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: 발행 대상 확인
+    runs-on: ubuntu-latest
+    outputs:
+      posts: ${{ steps.find.outputs.posts }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: find
+        name: 준비(ready)된 게시물 찾기
+        env:
+          BEFORE: ${{ github.event.before }}
+          INPUT_POST: ${{ github.event.inputs.post }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, subprocess
+          inp = os.environ.get("INPUT_POST") or ""
+          if inp:
+              dirs = [f"posts/{inp}"]
+          else:
+              before = os.environ.get("BEFORE") or ""
+              if not before or set(before) == {"0"}:
+                  files = subprocess.check_output(["git", "ls-files", "posts/*/post.json"], text=True).split()
+              else:
+                  files = subprocess.check_output(["git", "diff", "--name-only", before, "HEAD", "--", "posts/*/post.json"], text=True).split()
+              dirs = sorted({str(pathlib.Path(f).parent) for f in files})
+          ready = []
+          for d in dirs:
+              p = pathlib.Path(d)
+              pj = p / "post.json"
+              if not pj.exists():
+                  continue
+              post = json.loads(pj.read_text(encoding="utf-8"))
+              if post.get("status") != "ready":
+                  print(f"건너뜀 (status={post.get('status')}): {d}")
+                  continue
+              if (p / "published.json").exists():
+                  print(f"건너뜀 (이미 발행됨): {d}")
+                  continue
+              ready.append(d)
+          print("발행 대상:", ready)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write("posts=" + json.dumps(ready) + "\n")
+          PY
+      - name: 사전 점검 (이미지·캡션)
+        if: steps.find.outputs.posts != '[]'
+        run: |
+          for d in $(echo '${{ steps.find.outputs.posts }}' | python3 -c "import json,sys; print(' '.join(json.load(sys.stdin)))"); do
+            python3 scripts/publish.py check "$d"
+          done
+
+  publish:
+    name: Instagram 발행 (승인 필요)
+    needs: plan
+    if: needs.plan.outputs.posts != '[]'
+    runs-on: ubuntu-latest
+    environment: instagram
+    strategy:
+      max-parallel: 1
+      matrix:
+        post: ${{ fromJSON(needs.plan.outputs.posts) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 발행
+        env:
+          META_TOKEN: ${{ secrets.META_TOKEN }}
+          IG_USER_ID: ${{ vars.IG_USER_ID }}
+          GRAPH_VERSION: ${{ vars.GRAPH_VERSION }}
+        run: python3 scripts/publish.py publish "${{ matrix.post }}"
+      - name: 발행 기록 저장 (published.json)
+        run: |
+          git config user.name "kofi-publisher-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "${{ matrix.post }}/published.json"
+          git commit -m "published: ${{ matrix.post }}" || exit 0
+          for i in 1 2 3; do git pull --rebase -q && git push -q && break; sleep 5; done
